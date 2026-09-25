@@ -55,8 +55,9 @@ def clave_orden_natural(nombre_ruta):
 
 # --- LECTOR ULTRA ROBUSTO (Ignora encabezados y valida direcciones reales) ---
 def procesar_texto_completo(texto_crudo):
+  # Detectar nombre de la ruta
   match_nombre = re.search(
-      r"(?:Ruta\s+)?([FKM]\d+_[A-Za-z0-9]+)", texto_crudo, re.IGNORECASE
+      r"(?:Ruta\s+)?([FKMHI]\d+_[A-Za-z0-9]+)", texto_crudo, re.IGNORECASE
   )
   nombre_ruta = match_nombre.group(1).upper() if match_nombre else "RUTA_NUEVA"
 
@@ -68,30 +69,48 @@ def procesar_texto_completo(texto_crudo):
 
   while i < len(lineas):
     linea = lineas[i]
-    if linea.isdigit():
+
+    # Detectar el número de parada exacto
+    if linea.isdigit() and int(linea) == nro_esperado:
       nro = int(linea)
-      if nro == nro_esperado and i + 1 < len(lineas):
-        siguiente_linea = lineas[i + 1]
-        if any(c.isalpha() for c in siguiente_linea):
-          direccion = siguiente_linea
-          paquetes = 1
+      direccion = ""
+      paquetes = 1
 
-          for j in range(i + 2, min(i + 12, len(lineas))):
-            match_paq = re.search(r"(\d+)\s+paquete", lineas[j], re.IGNORECASE)
-            if match_paq:
-              paquetes = int(match_paq.group(1))
-              break
-            if lineas[j].isdigit() and int(lineas[j]) == nro_esperado + 1:
-              break
+      # Buscar la dirección y los paquetes en las líneas subsiguientes
+      j = i + 1
+      while j < len(lineas):
+        siguiente = lineas[j]
 
-          paradas.append(
-              {"nro": nro, "dir": direccion, "paquetes": paquetes}
-          )
-          nro_esperado += 1
+        # Si encontramos el siguiente número de parada, paramos de buscar para este bloque
+        if siguiente.isdigit() and int(siguiente) == nro_esperado + 1:
+          break
+
+        # Ignorar líneas de etiquetas o metadatos basura
+        if siguiente.startswith("Etiqueta:") or "punto" in siguiente.lower():
+          j += 1
+          continue
+
+        # Buscar cantidad de paquetes
+        match_paq = re.search(r"(\d+)\s+paquete", siguiente, re.IGNORECASE)
+        if match_paq:
+          paquetes = int(match_paq.group(1))
+          j += 1
+          continue
+
+        # Si aún no tenemos dirección y la línea tiene letras, asumimos que es la calle/dirección
+        if not direccion and any(c.isalpha() for c in siguiente):
+          direccion = siguiente
+
+        j += 1
+
+      if direccion:
+        paradas.append({"nro": nro, "dir": direccion, "paquetes": paquetes})
+        nro_esperado += 1
+        i = j - 1  # Avanzar el puntero principal
+
     i += 1
 
   return nombre_ruta, paradas
-
 
 # --- MENÚ LATERAL SEGURO ---
 st.sidebar.subheader("🔒 Acceso al Sistema")
