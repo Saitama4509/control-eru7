@@ -5,10 +5,10 @@ import re
 import streamlit as st
 
 st.set_page_config(
-    page_title="Control de Rutas - Nextday ERU7", layout="centered"
+    page_title="Control de Rutas", layout="centered"
 )
 
-st.title("📦 Control de rutas Nextday - ERU7 - Villa Mercedes")
+st.title("📦 Control de rutas")
 
 DB_FILE = "rutas_db.json"
 
