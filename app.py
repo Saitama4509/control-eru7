@@ -452,7 +452,8 @@ def guardar_registros_en_ruta(ruta_obj, registros, cupo_paquetes, parada_sugerid
 # --- MENÚ LATERAL SEGURO ---
 st.sidebar.subheader("🔒 Acceso al Sistema")
 modo_app = st.sidebar.radio(
-    "Seleccionar Vista:", ["👷‍♂️ Panel de Operadores", "⚙️ Carga (Admin)"]
+    "Seleccionar Vista:",
+    ["👷‍♂️ Panel de Operadores", "🔎 Panel de Consulta", "⚙️ Carga (Admin)"],
 )
 
 st.sidebar.write("---")
@@ -740,7 +741,7 @@ if modo_app == "⚙️ Carga (Admin)":
                 st.warning("Por favor pegá el texto de la ruta.")
 
 # --- VISTA 2: PANEL DE OPERADORES ---
-else:
+elif modo_app == "👷‍♂️ Panel de Operadores":
     if st.session_state.ruta_seleccionada is None:
         st.subheader(f"🔍 Rutas Disponibles para Controlar ({fecha_str}):")
 
@@ -888,3 +889,88 @@ else:
             if st.button("Volver al listado general de rutas", type="primary"):
                 st.session_state.ruta_seleccionada = None
                 st.rerun()
+
+# --- VISTA 3: PANEL DE CONSULTA (solo lectura) ---
+else:
+    st.subheader(f"🔎 Panel de Consulta ({fecha_str})")
+
+    if not rutas_dia_actual:
+        st.warning(f"⚠️ No hay rutas cargadas para la fecha {fecha_str} todavía.")
+    else:
+        ruta_consulta = st.selectbox(
+            "Ruta:",
+            options=sorted(rutas_dia_actual.keys(), key=clave_orden_natural),
+            key="sel_ruta_consulta",
+        )
+        datos_consulta = rutas_dia_actual[ruta_consulta]
+        paradas_consulta = datos_consulta.get("paradas", [])
+        faltantes_consulta = datos_consulta.get("faltantes", [])
+
+        id_r = datos_consulta.get("id_ruta", "")
+        total_paq = datos_consulta.get("total_paquetes_ruta") or sum(
+            int(p.get("paquetes", 1) or 1) for p in paradas_consulta
+        )
+        col_m1, col_m2, col_m3 = st.columns(3)
+        col_m1.metric("Paradas", len(paradas_consulta))
+        col_m2.metric("Paquetes", total_paq)
+        col_m3.metric("Con datos de contacto", contar_con_datos_ruta(datos_consulta))
+        st.caption(
+            f"{'ID de la ruta: ' + id_r + ' · ' if id_r else ''}"
+            f"Estado: {datos_consulta.get('estado', 'Disponible')}"
+        )
+
+        busqueda = st.text_input(
+            "Buscar por dirección, ID, nombre o teléfono:",
+            key="busqueda_consulta",
+            placeholder="Ej: Fuensalida, 48767976462, Gomez, 3544...",
+        )
+        busq_norm = (busqueda or "").strip().lower()
+
+        def parada_coincide(p):
+            if not busq_norm:
+                return True
+            textos = [str(p.get("nro", "")), p.get("dir", ""), p.get("zona", "")]
+            for c in p.get("contactos", []):
+                textos += [c.get("id", ""), c.get("nombre", ""), c.get("telefono", ""), c.get("direccion", "")]
+            return any(busq_norm in (t or "").lower() for t in textos)
+
+        paradas_filtradas = [p for p in paradas_consulta if parada_coincide(p)]
+        st.caption(f"Mostrando {len(paradas_filtradas)} de {len(paradas_consulta)} paradas.")
+
+        for p in paradas_filtradas:
+            contactos_p = p.get("contactos", [])
+            con_datos_p = sum(1 for c in contactos_p if contacto_tiene_datos(c))
+            marca_falta = " ⚠️ faltante" if p.get("nro") in faltantes_consulta else ""
+            titulo = (
+                f"{p.get('nro')}. {p.get('dir', '')} · {p.get('paquetes', 1)} paq."
+                f" · 👤 {con_datos_p}{marca_falta}"
+            )
+            with st.expander(titulo, expanded=bool(busq_norm) and len(paradas_filtradas) <= 3):
+                detalle = [f"**Dirección:** {p.get('dir', '') or '-'}"]
+                if p.get("zona"):
+                    detalle.append(f"**Zona:** {p['zona']}")
+                if p.get("tipo"):
+                    detalle.append(f"**Tipo:** {p['tipo']}")
+                detalle.append(f"**Paquetes:** {p.get('paquetes', 1)}")
+                st.markdown("  \n".join(detalle))
+
+                if not contactos_p:
+                    st.caption("Sin ID ni datos de contacto cargados para esta parada.")
+                for c in contactos_p:
+                    st.markdown("---")
+                    st.markdown(f"**ID:** `{c.get('id') or '-'}`")
+                    st.markdown(f"**Cliente:** {c.get('nombre') or '-'}")
+                    tel = (c.get("telefono") or "").strip()
+                    if tel:
+                        tel_num = re.sub(r"\D", "", tel)
+                        wa_num = tel_num.lstrip("0")
+                        if not wa_num.startswith("54"):
+                            wa_num = "549" + wa_num
+                        st.markdown(
+                            f"**Teléfono:** [{tel}](tel:{tel_num}) · "
+                            f"[WhatsApp](https://wa.me/{wa_num})"
+                        )
+                    else:
+                        st.markdown("**Teléfono:** -")
+                    if c.get("direccion") and c.get("direccion") != p.get("dir"):
+                        st.markdown(f"**Dirección del comprador:** {c['direccion']}")
