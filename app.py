@@ -26,6 +26,11 @@ def cargar_base_datos():
                             r_data["veces_controlada"] = 0
                         if "id_ruta" not in r_data:
                             r_data["id_ruta"] = ""
+                        if "total_paquetes_ruta" not in r_data:
+                            r_data["total_paquetes_ruta"] = sum(
+                                int(p.get("paquetes", 1) or 1)
+                                for p in r_data.get("paradas", [])
+                            )
                         for p in r_data.get("paradas", []):
                             if "contactos" not in p:
                                 p["contactos"] = []
@@ -53,6 +58,8 @@ if "fecha_activa_control" not in st.session_state:
     st.session_state.fecha_activa_control = None
 if "admin_logueado" not in st.session_state:
     st.session_state.admin_logueado = False
+if "mensaje_contacto" not in st.session_state:
+    st.session_state.mensaje_contacto = None
 
 
 def clave_orden_natural(nombre_ruta):
@@ -62,15 +69,17 @@ def clave_orden_natural(nombre_ruta):
 
 def normalizar_texto(txt):
     txt = (txt or "").lower()
-    txt = re.sub(r"\b(calle|avenida|av\.?|pasaje|pje\.?|barrio|b°)\b", " ", txt)
+    txt = re.sub(
+        r"\b(calle|avenida|av\.?|pasaje|pje\.?|barrio|b°|villa\s+dolores?)\b",
+        " ",
+        txt,
+    )
     txt = re.sub(r"[^a-z0-9\s]", " ", txt)
     return re.sub(r"\s+", " ", txt).strip()
 
 
 def procesar_texto_completo(texto_crudo):
-    match_nombre = re.search(
-        r"\b([A-Z]{1,3}\d+_[A-Za-z0-9]+)\b", texto_crudo
-    )
+    match_nombre = re.search(r"\b([A-Z]{1,3}\d+_[A-Za-z0-9]+)\b", texto_crudo)
     if not match_nombre:
         match_nombre = re.search(
             r"(?:Ruta\s+)?([FKMHI]\d+_[A-Za-z0-9]+)", texto_crudo, re.IGNORECASE
@@ -81,6 +90,16 @@ def procesar_texto_completo(texto_crudo):
         r"ID\s+de\s+la\s+ruta:\s*(\d+)", texto_crudo, re.IGNORECASE
     )
     id_ruta = match_id_ruta.group(1) if match_id_ruta else ""
+
+    # Lee "Paquetes" del encabezado de la ruta si está presente
+    total_paquetes_encabezado = 0
+    match_tot_paq = re.search(
+        r"(?:^|\n)\s*Paquetes\s*(?:\n+\s*)?(\d+)\s*(?:\n|$)",
+        texto_crudo,
+        re.IGNORECASE,
+    )
+    if match_tot_paq:
+        total_paquetes_encabezado = int(match_tot_paq.group(1))
 
     paradas = []
     lineas = [l.strip() for l in texto_crudo.split("\n") if l.strip()]
@@ -182,110 +201,138 @@ def procesar_texto_completo(texto_crudo):
 
         i += 1
 
-    return nombre_ruta, id_ruta, paradas
+    suma_paradas = sum(int(p.get("paquetes", 1) or 1) for p in paradas)
+    total_paquetes = (
+        total_paquetes_encabezado if total_paquetes_encabezado > 0 else suma_paradas
+    )
+
+    return nombre_ruta, id_ruta, total_paquetes, paradas
 
 
-def parsear_contactos_pegados(texto_contactos):
-  lineas = [l.strip() for l in (texto_contactos or "").split("\n") if l.strip()]
-  registros = []
+def parsear_detalle_paquete(texto_detalle):
+    lineas = [l.strip() for l in (texto_detalle or "").split("\n") if l.strip()]
+    registros = []
 
-  id_actual = ""
-  nombre_actual = ""
-  telefono_actual = ""
-  direccion_actual = ""
-
-  etiquetas_corte = {
-      "id envío",
-      "id envio",
-      "estado",
-      "origen",
-      "promesa de entrega",
-      "historial de procesos del sc",
-      "datos del comprador",
-      "nombre y apellido",
-      "teléfono",
-      "telefono",
-      "dirección de entrega",
-      "direccion de entrega",
-      "datos del paquete",
-      "historial del paquete",
-      "actualizaciones de estado",
-  }
-
-  def es_id_valido(val):
-    # Solo acepta IDs numéricos limpios de 8 a 16 dígitos (evita fechas/horas como "14/dic 21:17 hs")
-    return bool(re.fullmatch(r"\d{8,16}", (val or "").strip()))
-
-  def guardar_bloque():
-    nonlocal id_actual, nombre_actual, telefono_actual, direccion_actual
-    # Solo guarda si hay un ID numérico válido o al menos nombre/teléfono real
-    if es_id_valido(id_actual) or nombre_actual or telefono_actual:
-      registros.append({
-          "id": id_actual if es_id_valido(id_actual) else "",
-          "nombre": nombre_actual,
-          "telefono": telefono_actual,
-          "direccion": direccion_actual,
-      })
     id_actual = ""
     nombre_actual = ""
     telefono_actual = ""
-    direccion_actual = ""
+    calle_actual = ""
+    numero_actual = ""
+    mas_datos_actual = ""
 
-  i = 0
-  while i < len(lineas):
-    actual = lineas[i]
-    actual_low = actual.lower()
-    siguiente = lineas[i + 1] if i + 1 < len(lineas) else ""
-    siguiente_es_etiqueta = siguiente.lower() in etiquetas_corte
+    etiquetas_corte = {
+        "id envío",
+        "id envio",
+        "estado",
+        "origen",
+        "promesa de entrega",
+        "historial de procesos del sc",
+        "datos del comprador",
+        "nombre y apellido",
+        "teléfono",
+        "telefono",
+        "dirección de entrega",
+        "direccion de entrega",
+        "calle",
+        "número",
+        "numero",
+        "cp",
+        "ciudad",
+        "provincia",
+        "más datos",
+        "mas datos",
+        "referencias (opcional)",
+        "tipo de domicilio",
+        "datos del paquete",
+        "historial del paquete",
+        "actualizaciones de estado",
+    }
 
-    if "|" in actual:
-      partes = [p.strip() for p in actual.split("|")]
-      if len(partes) >= 2:
-        id_cand = partes[0] if partes[0] != "-" and es_id_valido(partes[0]) else ""
-        nom_cand = partes[1] if len(partes) > 1 and partes[1] != "-" else ""
-        tel_cand = partes[2] if len(partes) > 2 and partes[2] != "-" else ""
-        dir_cand = partes[3] if len(partes) > 3 and partes[3] != "-" else ""
-        if id_cand or nom_cand or tel_cand:
-          guardar_bloque()
-          registros.append({
-              "id": id_cand,
-              "nombre": nom_cand,
-              "telefono": tel_cand,
-              "direccion": dir_cand,
-          })
+    def es_id_valido(val):
+        return bool(re.fullmatch(r"\d{8,18}", (val or "").strip()))
+
+    def guardar_bloque():
+        nonlocal id_actual, nombre_actual, telefono_actual, calle_actual, numero_actual, mas_datos_actual
+        dir_armada = (
+            mas_datos_actual
+            or " ".join([x for x in [calle_actual, numero_actual] if x]).strip()
+        )
+        if es_id_valido(id_actual) or nombre_actual or telefono_actual:
+            registros.append({
+                "id": id_actual if es_id_valido(id_actual) else "",
+                "nombre": nombre_actual,
+                "telefono": telefono_actual,
+                "direccion": dir_armada,
+            })
+        id_actual = ""
+        nombre_actual = ""
+        telefono_actual = ""
+        calle_actual = ""
+        numero_actual = ""
+        mas_datos_actual = ""
+
+    i = 0
+    while i < len(lineas):
+        actual = lineas[i]
+        actual_low = actual.lower()
+        siguiente = lineas[i + 1] if i + 1 < len(lineas) else ""
+        siguiente_es_etiqueta = siguiente.lower() in etiquetas_corte
+
+        if actual_low in ("id envío", "id envio"):
+            if es_id_valido(id_actual) or nombre_actual or telefono_actual:
+                guardar_bloque()
+            if siguiente and not siguiente_es_etiqueta and es_id_valido(siguiente):
+                id_actual = siguiente
+                i += 2
+                continue
+
+        elif actual_low == "nombre y apellido":
+            if siguiente and not siguiente_es_etiqueta:
+                nombre_actual = siguiente
+                i += 2
+                continue
+
+        elif actual_low in ("teléfono", "telefono"):
+            if siguiente and not siguiente_es_etiqueta:
+                telefono_actual = siguiente
+                i += 2
+                continue
+
+        elif actual_low == "calle":
+            if siguiente and not siguiente_es_etiqueta:
+                calle_actual = siguiente
+                i += 2
+                continue
+
+        elif actual_low in ("número", "numero"):
+            if siguiente and not siguiente_es_etiqueta:
+                numero_actual = siguiente
+                i += 2
+                continue
+
+        elif actual_low in ("más datos", "mas datos"):
+            if siguiente and not siguiente_es_etiqueta and not siguiente.lower().startswith("ver en google maps"):
+                mas_datos_actual = siguiente
+                i += 2
+                continue
+
         i += 1
-        continue
 
-    if actual_low in ("id envío", "id envio"):
-      if es_id_valido(id_actual) or nombre_actual or telefono_actual:
-        guardar_bloque()
-      if siguiente and not siguiente_es_etiqueta and es_id_valido(siguiente):
-        id_actual = siguiente
-        i += 2
-        continue
+    guardar_bloque()
+    return registros
 
-    elif actual_low == "nombre y apellido":
-      if siguiente and not siguiente_es_etiqueta:
-        nombre_actual = siguiente
-        i += 2
-        continue
 
-    elif actual_low in ("teléfono", "telefono"):
-      if siguiente and not siguiente_es_etiqueta:
-        telefono_actual = siguiente
-        i += 2
-        continue
-
-    elif actual_low in ("dirección de entrega", "direccion de entrega"):
-      if siguiente and not siguiente_es_etiqueta:
-        direccion_actual = siguiente
-        i += 2
-        continue
-
-    i += 1
-
-  guardar_bloque()
-  return registros
+def contar_ids_cargados_ruta(ruta_data):
+    ids_vistos = set()
+    sin_id_con_datos = 0
+    for p in ruta_data.get("paradas", []):
+        for c in p.get("contactos", []):
+            cid = (c.get("id") or "").strip()
+            if cid:
+                ids_vistos.add(cid)
+            elif (c.get("nombre") or "").strip() or (c.get("telefono") or "").strip():
+                sin_id_con_datos += 1
+    return len(ids_vistos) + sin_id_con_datos
 
 
 # --- MENÚ LATERAL SEGURO ---
@@ -328,6 +375,9 @@ if modo_app == "⚙️ Carga (Admin)":
         if st.button("Cerrar sesión de Admin"):
             st.session_state.admin_logueado = False
             st.rerun()
+
+        if st.session_state.mensaje_contacto:
+            st.info(st.session_state.mensaje_contacto)
 
         st.write("---")
         st.subheader(f"📥 Cargar Ruta para el día: {fecha_str}")
@@ -379,53 +429,70 @@ if modo_app == "⚙️ Carga (Admin)":
                             rutas_dia_actual[r_name]["faltantes"] = []
                             rutas_dia_actual[r_name]["veces_controlada"] = 0
                             guardar_base_datos(st.session_state.rutas_por_fecha)
-                            st.success(f"Ruta {r_name} reiniciada a cero.")
+                            st.session_state.mensaje_contacto = (
+                                f"🔄 Ruta {r_name} reiniciada a cero."
+                            )
                             st.rerun()
                     with col_g3:
                         if st.button("🗑️ Eliminar", key=f"del_admin_{r_name}"):
                             del rutas_dia_actual[r_name]
                             guardar_base_datos(st.session_state.rutas_por_fecha)
-                            st.success(f"Ruta {r_name} eliminada correctamente.")
+                            st.session_state.mensaje_contacto = (
+                                f"🗑️ Ruta {r_name} eliminada correctamente."
+                            )
                             st.rerun()
 
-            # --- VINCULAR IDs Y DATOS DE CONTACTO ---
-            with st.expander("🔗 Vincular IDs, Nombre y Teléfono a una ruta cargada"):
+            # --- CARGAR DETALLE DE PAQUETE (ID + NOMBRE + TELÉFONO) CON CUPO ---
+            with st.expander("🔗 Cargar ID y Datos del Paquete en la Ruta"):
                 ruta_vincular = st.selectbox(
                     "Seleccioná la ruta:",
                     options=sorted(rutas_dia_actual.keys(), key=clave_orden_natural),
                     key="sel_ruta_contactos",
                 )
+                ruta_obj = rutas_dia_actual[ruta_vincular]
+                paradas_obj = ruta_obj.get("paradas", [])
+                cupo_paquetes = int(
+                    ruta_obj.get("total_paquetes_ruta")
+                    or sum(int(p.get("paquetes", 1) or 1) for p in paradas_obj)
+                    or len(paradas_obj)
+                )
+                cargados_actuales = contar_ids_cargados_ruta(ruta_obj)
+
+                st.caption(
+                    f"Paquetes/IDs cargados en {ruta_vincular}: **{cargados_actuales} / {cupo_paquetes}**"
+                )
+
                 texto_contactos = st.text_area(
-                    "Pegá aquí el texto copiado del paquete (o varios paquetes seguidos):",
+                    "Pegá aquí el texto del detalle del paquete (ID Envío, Nombre y apellido, Teléfono):",
                     height=180,
                     key="txt_contactos_pegados",
                 )
-                if st.button("Guardar Datos de Contacto", key="btn_guardar_contactos"):
-                    registros = parsear_contactos_pegados(texto_contactos)
+
+                if st.button("Guardar ID y Contacto", key="btn_guardar_contactos"):
+                    registros = parsear_detalle_paquete(texto_contactos)
                     if not registros:
-                        st.warning(
-                            "No se detectaron ID Envío, Nombre y apellido ni Teléfono en el texto pegado."
+                        st.session_state.mensaje_contacto = (
+                            "⚠️ No se detectaron datos válidos (ID Envío, Nombre y apellido o Teléfono)."
                         )
+                        st.rerun()
                     else:
-                        paradas_obj = rutas_dia_actual[ruta_vincular].get("paradas", [])
-                        vinculados = 0
+                        ids_ya_en_ruta = {
+                            (c.get("id") or "").strip()
+                            for p in paradas_obj
+                            for c in p.get("contactos", [])
+                            if (c.get("id") or "").strip()
+                        }
+
+                        nuevos_agregados = 0
+                        actualizados = 0
+                        ignorados_por_cupo = 0
 
                         for reg in registros:
+                            reg_id = (reg.get("id") or "").strip()
                             dir_norm_reg = normalizar_texto(reg.get("direccion", ""))
                             parada_match = None
 
-                            # 1. Buscar por ID ya presente en alguna parada
-                            if reg.get("id"):
-                                for p in paradas_obj:
-                                    if any(
-                                        c.get("id") == reg["id"]
-                                        for c in p.get("contactos", [])
-                                    ):
-                                        parada_match = p
-                                        break
-
-                            # 2. Buscar por dirección si viene informada
-                            if parada_match is None and dir_norm_reg:
+                            if dir_norm_reg:
                                 for p in paradas_obj:
                                     dir_norm_p = normalizar_texto(p.get("dir", ""))
                                     if dir_norm_p and (
@@ -435,9 +502,14 @@ if modo_app == "⚙️ Carga (Admin)":
                                         parada_match = p
                                         break
 
-                            # 3. Si no viene dirección ni match previo, asociar a la primera parada disponible
                             if parada_match is None and paradas_obj:
-                                parada_match = paradas_obj[0]
+                                for p in paradas_obj:
+                                    cupo_p = int(p.get("paquetes", 1) or 1)
+                                    if len(p.get("contactos", [])) < cupo_p:
+                                        parada_match = p
+                                        break
+                                if parada_match is None:
+                                    parada_match = paradas_obj[0]
 
                             if parada_match is not None:
                                 if not reg.get("direccion"):
@@ -447,10 +519,11 @@ if modo_app == "⚙️ Carga (Admin)":
                                     (
                                         c
                                         for c in contactos_p
-                                        if reg.get("id") and c.get("id") == reg["id"]
+                                        if reg_id and (c.get("id") or "").strip() == reg_id
                                     ),
                                     None,
                                 )
+
                                 if existente:
                                     if reg.get("nombre"):
                                         existente["nombre"] = reg["nombre"]
@@ -458,13 +531,31 @@ if modo_app == "⚙️ Carga (Admin)":
                                         existente["telefono"] = reg["telefono"]
                                     if reg.get("direccion"):
                                         existente["direccion"] = reg["direccion"]
+                                    actualizados += 1
                                 else:
+                                    total_actual_con_nuevos = (
+                                        contar_ids_cargados_ruta(ruta_obj)
+                                        + nuevos_agregados
+                                    )
+                                    if total_actual_con_nuevos >= cupo_paquetes:
+                                        ignorados_por_cupo += 1
+                                        continue
                                     contactos_p.append(reg)
-                                vinculados += 1
+                                    if reg_id:
+                                        ids_ya_en_ruta.add(reg_id)
+                                    nuevos_agregados += 1
 
                         guardar_base_datos(st.session_state.rutas_por_fecha)
-                        st.success(
-                            f"Se guardaron y vincularon {vinculados} registro(s) en {ruta_vincular}."
+                        total_final = contar_ids_cargados_ruta(ruta_obj)
+                        extra_cupo = (
+                            f" ({ignorados_por_cupo} omitido(s) por alcanzar el cupo de {cupo_paquetes})"
+                            if ignorados_por_cupo > 0
+                            else ""
+                        )
+                        st.session_state.mensaje_contacto = (
+                            f"✅ Guardado en {ruta_vincular} — Paquetes/IDs cargados: "
+                            f"**{total_final} / {cupo_paquetes}** "
+                            f"(nuevos: {nuevos_agregados}, actualizados: {actualizados}){extra_cupo}."
                         )
                         st.rerun()
             st.write("---")
@@ -480,9 +571,12 @@ if modo_app == "⚙️ Carga (Admin)":
 
         if submit_btn:
             if texto_pegado:
-                nombre_detectado, id_ruta_detectado, paradas_extraidas = (
-                    procesar_texto_completo(texto_pegado)
-                )
+                (
+                    nombre_detectado,
+                    id_ruta_detectado,
+                    total_paquetes_detectados,
+                    paradas_extraidas,
+                ) = procesar_texto_completo(texto_pegado)
 
                 if paradas_extraidas:
                     if nombre_detectado in rutas_dia_actual:
@@ -494,6 +588,7 @@ if modo_app == "⚙️ Carga (Admin)":
                     else:
                         rutas_dia_actual[nombre_detectado] = {
                             "id_ruta": id_ruta_detectado,
+                            "total_paquetes_ruta": total_paquetes_detectados,
                             "estado": "Disponible",
                             "paradas": paradas_extraidas,
                             "parada_idx": 0,
@@ -501,9 +596,9 @@ if modo_app == "⚙️ Carga (Admin)":
                             "veces_controlada": 0,
                         }
                         guardar_base_datos(st.session_state.rutas_por_fecha)
-                        st.success(
-                            f"¡Éxito! Ruta **{nombre_detectado}** guardada con"
-                            f" {len(paradas_extraidas)} paradas."
+                        st.session_state.mensaje_contacto = (
+                            f"✅ Ruta **{nombre_detectado}** guardada con "
+                            f"{len(paradas_extraidas)} paradas y {total_paquetes_detectados} paquetes."
                         )
                         st.rerun()
                 else:
