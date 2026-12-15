@@ -10,6 +10,30 @@ st.title("📦 Control de rutas")
 
 DB_FILE = "rutas_db.json"
 
+# Estados de Protecor Pocket (Administración de Estados y Resoluciones)
+# con su resolución sugerida. Prueba: lista copiada a mano el 15/12/2026.
+ESTADOS_POCKET = {
+    "FUERA DE ZONA": "",
+    "DAÑADO": "",
+    "DOMICILIO NO VISITADO": "",
+    "FALTANTE": "SOLUCIÓN DE PROBLEMAS",
+    "ZONA INACCESIBLE": "",
+    "RECHAZADO": "PARA DEVOLVER",
+    "NO HABIA NADIE": "PARA DESPACHAR",
+    "NO HABIA NADIE (2)": "PARA DESPACHAR",
+    "NO HABIA NADIE (3)": "PARA DEVOLVER",
+    "NEGOCIO CERRADO": "PARA DESPACHAR",
+    "ENVÍO SUSPENDIDO POR FRAUDE": "PARA DEVOLVER",
+    "DIRECCION INCORRECTA O INCOMPLETA": "PARA DEVOLVER",
+    "EL CLIENTE CAMBIO DE DIRECCION": "PARA DEVOLVER",
+    "SOLUCION DE PROBLEMAS": "SOLUCIÓN DE PROBLEMAS",
+    "INTENTO DE ROBO": "EN REGULACIÓN DE SINIESTROS POR ROBO",
+}
+OPCIONES_ESTADO = ["Sin estado"] + list(ESTADOS_POCKET.keys())
+OPCIONES_RESOLUCION = ["-"] + sorted(
+    {r for r in ESTADOS_POCKET.values() if r}
+)
+
 
 def cargar_base_datos():
     if os.path.exists(DB_FILE):
@@ -931,7 +955,7 @@ else:
                 return True
             textos = [str(p.get("nro", "")), p.get("dir", ""), p.get("zona", "")]
             for c in p.get("contactos", []):
-                textos += [c.get("id", ""), c.get("nombre", ""), c.get("telefono", ""), c.get("direccion", "")]
+                textos += [c.get("id", ""), c.get("nombre", ""), c.get("telefono", ""), c.get("direccion", ""), c.get("estado", "")]
             return any(busq_norm in (t or "").lower() for t in textos)
 
         paradas_filtradas = [p for p in paradas_consulta if parada_coincide(p)]
@@ -940,10 +964,12 @@ else:
         for p in paradas_filtradas:
             contactos_p = p.get("contactos", [])
             con_datos_p = sum(1 for c in contactos_p if contacto_tiene_datos(c))
+            con_estado_p = sum(1 for c in contactos_p if c.get("estado"))
             marca_falta = " ⚠️ faltante" if p.get("nro") in faltantes_consulta else ""
             titulo = (
                 f"{p.get('nro')}. {p.get('dir', '')} · {p.get('paquetes', 1)} paq."
-                f" · 👤 {con_datos_p}{marca_falta}"
+                f" · 👤 {con_datos_p}"
+                f"{f' · 🏷️ {con_estado_p}' if con_estado_p else ''}{marca_falta}"
             )
             with st.expander(titulo, expanded=bool(busq_norm) and len(paradas_filtradas) <= 3):
                 detalle = [f"**Dirección:** {p.get('dir', '') or '-'}"]
@@ -956,7 +982,7 @@ else:
 
                 if not contactos_p:
                     st.caption("Sin ID ni datos de contacto cargados para esta parada.")
-                for c in contactos_p:
+                for i_c, c in enumerate(contactos_p):
                     st.markdown("---")
                     st.markdown(f"**ID:** `{c.get('id') or '-'}`")
                     st.markdown(f"**Cliente:** {c.get('nombre') or '-'}")
@@ -974,3 +1000,45 @@ else:
                         st.markdown("**Teléfono:** -")
                     if c.get("direccion") and c.get("direccion") != p.get("dir"):
                         st.markdown(f"**Dirección del comprador:** {c['direccion']}")
+
+                    # --- Estado del paquete (prueba, estados de Pocket) ---
+                    clave_c = f"{fecha_str}_{ruta_consulta}_{p.get('nro')}_{i_c}"
+                    estado_actual = c.get("estado") or "Sin estado"
+                    if estado_actual not in OPCIONES_ESTADO:
+                        estado_actual = "Sin estado"
+                    col_e1, col_e2 = st.columns(2)
+                    with col_e1:
+                        nuevo_estado = st.selectbox(
+                            "Estado",
+                            OPCIONES_ESTADO,
+                            index=OPCIONES_ESTADO.index(estado_actual),
+                            key=f"estado_{clave_c}",
+                        )
+                    resol_sugerida = ESTADOS_POCKET.get(nuevo_estado, "") or "-"
+                    if nuevo_estado != estado_actual:
+                        resol_actual = resol_sugerida
+                    else:
+                        resol_actual = c.get("resolucion") or "-"
+                    if resol_actual not in OPCIONES_RESOLUCION:
+                        resol_actual = "-"
+                    with col_e2:
+                        nueva_resol = st.selectbox(
+                            "Resolución / Destino",
+                            OPCIONES_RESOLUCION,
+                            index=OPCIONES_RESOLUCION.index(resol_actual),
+                            key=f"resol_{clave_c}_{nuevo_estado}",
+                            disabled=(nuevo_estado == "Sin estado"),
+                        )
+                    estado_guardar = "" if nuevo_estado == "Sin estado" else nuevo_estado
+                    resol_guardar = "" if (nueva_resol == "-" or not estado_guardar) else nueva_resol
+                    if (
+                        estado_guardar != (c.get("estado") or "")
+                        or resol_guardar != (c.get("resolucion") or "")
+                    ):
+                        c["estado"] = estado_guardar
+                        c["resolucion"] = resol_guardar
+                        c["estado_fecha"] = datetime.datetime.now().strftime("%d/%m %H:%M")
+                        guardar_base_datos(st.session_state.rutas_por_fecha)
+                        st.toast(f"Estado guardado: {c.get('id') or c.get('nombre') or '-'}")
+                    if c.get("estado"):
+                        st.caption(f"Último cambio: {c.get('estado_fecha', '-')}")
