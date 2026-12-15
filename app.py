@@ -109,6 +109,7 @@ def procesar_texto_completo(texto_crudo):
             direccion = ""
             tipo_punto = ""
             paquetes = 1
+            contactos_iniciales = []
 
             j = i + 1
             while j < len(lineas):
@@ -137,6 +138,19 @@ def procesar_texto_completo(texto_crudo):
                     j += 1
                     continue
 
+                match_id_hash = re.fullmatch(r"#(\d{7,18})", siguiente)
+                if match_id_hash:
+                    id_detectado = match_id_hash.group(1)
+                    if not any(c.get("id") == id_detectado for c in contactos_iniciales):
+                        contactos_iniciales.append({
+                            "id": id_detectado,
+                            "nombre": "",
+                            "telefono": "",
+                            "direccion": direccion,
+                        })
+                    j += 1
+                    continue
+
                 if re.search(
                     r"\b(residencial|residenciales|comercial|comerciales)\b",
                     siguiente,
@@ -152,13 +166,16 @@ def procesar_texto_completo(texto_crudo):
                 j += 1
 
             if direccion:
+                for c in contactos_iniciales:
+                    if not c.get("direccion"):
+                        c["direccion"] = direccion
                 paradas.append({
                     "nro": nro,
                     "dir": direccion,
                     "tipo": tipo_punto,
                     "paquetes": paquetes,
                     "zona": zona_actual,
-                    "contactos": [],
+                    "contactos": contactos_iniciales,
                 })
                 nro_esperado += 1
                 i = j - 1
@@ -169,24 +186,95 @@ def procesar_texto_completo(texto_crudo):
 
 
 def parsear_contactos_pegados(texto_contactos):
+    lineas = [l.strip() for l in (texto_contactos or "").split("\n") if l.strip()]
     registros = []
-    for linea in (texto_contactos or "").split("\n"):
-        linea = linea.strip()
-        if not linea:
-            continue
-        partes = [p.strip() for p in linea.split("|")]
-        if len(partes) >= 2:
-            id_env = partes[0]
-            nombre = partes[1] if len(partes) > 1 and partes[1] != "-" else ""
-            telefono = partes[2] if len(partes) > 2 and partes[2] != "-" else ""
-            direccion = partes[3] if len(partes) > 3 and partes[3] != "-" else ""
-            if id_env or nombre or telefono:
+
+    id_actual = ""
+    nombre_actual = ""
+    telefono_actual = ""
+    direccion_actual = ""
+
+    etiquetas_corte = {
+        "id envío",
+        "id envio",
+        "estado",
+        "origen",
+        "promesa de entrega",
+        "historial de procesos del sc",
+        "datos del comprador",
+        "nombre y apellido",
+        "teléfono",
+        "telefono",
+        "dirección de entrega",
+        "direccion de entrega",
+        "datos del paquete",
+        "historial del paquete",
+        "actualizaciones de estado",
+    }
+
+    def guardar_bloque():
+        nonlocal id_actual, nombre_actual, telefono_actual, direccion_actual
+        if id_actual or nombre_actual or telefono_actual:
+            registros.append({
+                "id": id_actual,
+                "nombre": nombre_actual,
+                "telefono": telefono_actual,
+                "direccion": direccion_actual,
+            })
+        id_actual = ""
+        nombre_actual = ""
+        telefono_actual = ""
+        direccion_actual = ""
+
+    i = 0
+    while i < len(lineas):
+        actual = lineas[i]
+        actual_low = actual.lower()
+        siguiente = lineas[i + 1] if i + 1 < len(lineas) else ""
+        siguiente_es_etiqueta = siguiente.lower() in etiquetas_corte
+
+        if "|" in actual:
+            partes = [p.strip() for p in actual.split("|")]
+            if len(partes) >= 2:
+                guardar_bloque()
                 registros.append({
-                    "id": id_env,
-                    "nombre": nombre,
-                    "telefono": telefono,
-                    "direccion": direccion,
+                    "id": partes[0] if partes[0] != "-" else "",
+                    "nombre": partes[1] if len(partes) > 1 and partes[1] != "-" else "",
+                    "telefono": partes[2] if len(partes) > 2 and partes[2] != "-" else "",
+                    "direccion": partes[3] if len(partes) > 3 and partes[3] != "-" else "",
                 })
+                i += 1
+                continue
+
+        if actual_low in ("id envío", "id envio"):
+            if id_actual or nombre_actual or telefono_actual:
+                guardar_bloque()
+            if siguiente and not siguiente_es_etiqueta and re.fullmatch(r"\d{6,18}", siguiente):
+                id_actual = siguiente
+                i += 2
+                continue
+
+        elif actual_low == "nombre y apellido":
+            if siguiente and not siguiente_es_etiqueta:
+                nombre_actual = siguiente
+                i += 2
+                continue
+
+        elif actual_low in ("teléfono", "telefono"):
+            if siguiente and not siguiente_es_etiqueta:
+                telefono_actual = siguiente
+                i += 2
+                continue
+
+        elif actual_low in ("dirección de entrega", "direccion de entrega"):
+            if siguiente and not siguiente_es_etiqueta:
+                direccion_actual = siguiente
+                i += 2
+                continue
+
+        i += 1
+
+    guardar_bloque()
     return registros
 
 
@@ -298,23 +386,36 @@ if modo_app == "⚙️ Carga (Admin)":
                     key="sel_ruta_contactos",
                 )
                 texto_contactos = st.text_area(
-                    "Pegá aquí las líneas (ID | Nombre | Teléfono | Dirección):",
-                    height=160,
-                    placeholder="48767976462 | Natalia Gomez | 3544614436 | Calle Fuensalida 680",
+                    "Pegá aquí el texto copiado del paquete (o varios paquetes seguidos):",
+                    height=180,
                     key="txt_contactos_pegados",
                 )
                 if st.button("Guardar Datos de Contacto", key="btn_guardar_contactos"):
                     registros = parsear_contactos_pegados(texto_contactos)
                     if not registros:
-                        st.warning("No se detectaron líneas válidas para vincular.")
+                        st.warning(
+                            "No se detectaron ID Envío, Nombre y apellido ni Teléfono en el texto pegado."
+                        )
                     else:
                         paradas_obj = rutas_dia_actual[ruta_vincular].get("paradas", [])
                         vinculados = 0
+
                         for reg in registros:
                             dir_norm_reg = normalizar_texto(reg.get("direccion", ""))
                             parada_match = None
 
-                            if dir_norm_reg:
+                            # 1. Buscar por ID ya presente en alguna parada
+                            if reg.get("id"):
+                                for p in paradas_obj:
+                                    if any(
+                                        c.get("id") == reg["id"]
+                                        for c in p.get("contactos", [])
+                                    ):
+                                        parada_match = p
+                                        break
+
+                            # 2. Buscar por dirección si viene informada
+                            if parada_match is None and dir_norm_reg:
                                 for p in paradas_obj:
                                     dir_norm_p = normalizar_texto(p.get("dir", ""))
                                     if dir_norm_p and (
@@ -324,19 +425,36 @@ if modo_app == "⚙️ Carga (Admin)":
                                         parada_match = p
                                         break
 
+                            # 3. Si no viene dirección ni match previo, asociar a la primera parada disponible
+                            if parada_match is None and paradas_obj:
+                                parada_match = paradas_obj[0]
+
                             if parada_match is not None:
+                                if not reg.get("direccion"):
+                                    reg["direccion"] = parada_match.get("dir", "")
                                 contactos_p = parada_match.setdefault("contactos", [])
-                                existe = any(
-                                    c.get("id") == reg["id"] and reg["id"]
-                                    for c in contactos_p
+                                existente = next(
+                                    (
+                                        c
+                                        for c in contactos_p
+                                        if reg.get("id") and c.get("id") == reg["id"]
+                                    ),
+                                    None,
                                 )
-                                if not existe:
+                                if existente:
+                                    if reg.get("nombre"):
+                                        existente["nombre"] = reg["nombre"]
+                                    if reg.get("telefono"):
+                                        existente["telefono"] = reg["telefono"]
+                                    if reg.get("direccion"):
+                                        existente["direccion"] = reg["direccion"]
+                                else:
                                     contactos_p.append(reg)
-                                    vinculados += 1
+                                vinculados += 1
 
                         guardar_base_datos(st.session_state.rutas_por_fecha)
                         st.success(
-                            f"Se vincularon {vinculados} paquete(s) con contacto en {ruta_vincular}."
+                            f"Se guardaron y vincularon {vinculados} registro(s) en {ruta_vincular}."
                         )
                         st.rerun()
             st.write("---")
@@ -474,7 +592,9 @@ else:
                     id_p = c.get("id") or "-"
                     nom_p = c.get("nombre") or "-"
                     tel_p = c.get("telefono") or "-"
-                    st.write(f"• **ID:** `{id_p}` | **Cliente:** {nom_p} | **Tel:** {tel_p}")
+                    st.write(
+                        f"• **ID:** `{id_p}` | **Cliente:** {nom_p} | **Tel:** {tel_p}"
+                    )
             else:
                 st.caption("Sin ID / datos de contacto vinculados todavía para esta parada.")
 
