@@ -335,6 +335,120 @@ def contar_ids_cargados_ruta(ruta_data):
     return len(ids_vistos) + sin_id_con_datos
 
 
+def contacto_tiene_datos(c):
+    return bool((c.get("nombre") or "").strip() or (c.get("telefono") or "").strip())
+
+
+def pendientes_de_carga(ruta_data):
+    """Devuelve la lista de pendientes en orden de parada.
+
+    Cada pendiente es un dict con la parada, y el ID del paquete si la ruta lo trae.
+    Primero los IDs que vinieron en el texto de la ruta y todavía no tienen
+    nombre ni teléfono. Si la parada no trae IDs, cuenta los lugares libres
+    según la cantidad de paquetes de la parada.
+    """
+    pendientes = []
+    for p in ruta_data.get("paradas", []):
+        contactos = p.get("contactos", [])
+        for c in contactos:
+            cid = (c.get("id") or "").strip()
+            if cid and not contacto_tiene_datos(c):
+                pendientes.append({"parada": p, "id": cid})
+        cupo_p = int(p.get("paquetes", 1) or 1)
+        libres = cupo_p - len(contactos)
+        for _ in range(max(libres, 0)):
+            pendientes.append({"parada": p, "id": ""})
+    return pendientes
+
+
+def contar_con_datos_ruta(ruta_data):
+    return sum(
+        1
+        for p in ruta_data.get("paradas", [])
+        for c in p.get("contactos", [])
+        if contacto_tiene_datos(c)
+    )
+
+
+def guardar_registros_en_ruta(ruta_obj, registros, cupo_paquetes, parada_sugerida=None):
+    """Guarda los registros pegados en la parada que corresponde.
+
+    Orden de búsqueda: 1) el ID ya está en la ruta, 2) la dirección coincide,
+    3) la parada sugerida (la del pendiente que se estaba cargando),
+    4) la primera parada con lugar libre.
+    """
+    paradas_obj = ruta_obj.get("paradas", [])
+    nuevos = 0
+    actualizados = 0
+    omitidos_cupo = 0
+
+    for reg in registros:
+        reg_id = (reg.get("id") or "").strip()
+
+        existente = None
+        parada_match = None
+        if reg_id:
+            for p in paradas_obj:
+                for c in p.get("contactos", []):
+                    if (c.get("id") or "").strip() == reg_id:
+                        existente, parada_match = c, p
+                        break
+                if existente:
+                    break
+
+        if existente is None:
+            dir_norm_reg = normalizar_texto(reg.get("direccion", ""))
+            if dir_norm_reg:
+                for p in paradas_obj:
+                    dir_norm_p = normalizar_texto(p.get("dir", ""))
+                    if dir_norm_p and (
+                        dir_norm_reg in dir_norm_p or dir_norm_p in dir_norm_reg
+                    ):
+                        parada_match = p
+                        break
+
+            if parada_match is None and parada_sugerida is not None:
+                parada_match = parada_sugerida
+
+            if parada_match is None and paradas_obj:
+                for p in paradas_obj:
+                    if len(p.get("contactos", [])) < int(p.get("paquetes", 1) or 1):
+                        parada_match = p
+                        break
+                if parada_match is None:
+                    parada_match = paradas_obj[0]
+
+            if parada_match is None:
+                continue
+
+            # Si la parada tiene un lugar con ID vacío y sin datos, se completa ese.
+            contactos_p = parada_match.setdefault("contactos", [])
+            if not reg_id:
+                existente = next(
+                    (c for c in contactos_p if not contacto_tiene_datos(c)), None
+                )
+
+        if existente is not None:
+            if reg_id and not (existente.get("id") or "").strip():
+                existente["id"] = reg_id
+            for campo in ("nombre", "telefono", "direccion"):
+                if reg.get(campo):
+                    existente[campo] = reg[campo]
+            if not existente.get("direccion"):
+                existente["direccion"] = parada_match.get("dir", "")
+            actualizados += 1
+        else:
+            if contar_ids_cargados_ruta(ruta_obj) >= cupo_paquetes:
+                omitidos_cupo += 1
+                continue
+            if not reg.get("direccion"):
+                reg["direccion"] = parada_match.get("dir", "")
+            parada_match.setdefault("contactos", []).append(reg)
+            nuevos += 1
+
+    return nuevos, actualizados, omitidos_cupo
+
+
 # --- MENÚ LATERAL SEGURO ---
 st.sidebar.subheader("🔒 Acceso al Sistema")
 modo_app = st.sidebar.radio(
@@ -442,8 +556,8 @@ if modo_app == "⚙️ Carga (Admin)":
                             )
                             st.rerun()
 
-            # --- CARGAR DETALLE DE PAQUETE (ID + NOMBRE + TELÉFONO) CON CUPO ---
-            with st.expander("🔗 Cargar ID y Datos del Paquete en la Ruta"):
+            # --- CARGA RÁPIDA DE DATOS DEL PAQUETE, DE A UNO ---
+            with st.expander("🔗 Cargar datos de contacto de los paquetes", expanded=True):
                 ruta_vincular = st.selectbox(
                     "Seleccioná la ruta:",
                     options=sorted(rutas_dia_actual.keys(), key=clave_orden_natural),
@@ -456,108 +570,108 @@ if modo_app == "⚙️ Carga (Admin)":
                     or sum(int(p.get("paquetes", 1) or 1) for p in paradas_obj)
                     or len(paradas_obj)
                 )
-                cargados_actuales = contar_ids_cargados_ruta(ruta_obj)
+                con_datos = contar_con_datos_ruta(ruta_obj)
 
+                st.progress(min(con_datos / cupo_paquetes, 1.0) if cupo_paquetes else 0.0)
                 st.caption(
-                    f"Paquetes/IDs cargados en {ruta_vincular}: **{cargados_actuales} / {cupo_paquetes}**"
+                    f"Paquetes con nombre o teléfono en {ruta_vincular}: "
+                    f"**{con_datos} / {cupo_paquetes}**"
                 )
 
+                pendientes = pendientes_de_carga(ruta_obj)
+                clave_saltados = f"saltados_{fecha_str}_{ruta_vincular}"
+                saltados = st.session_state.setdefault(clave_saltados, [])
+                # Los saltados van al final de la fila.
+                pendientes_orden = sorted(
+                    enumerate(pendientes),
+                    key=lambda x: (
+                        x[1]["id"] in saltados if x[1]["id"] else False,
+                        x[0],
+                    ),
+                )
+                actual = pendientes_orden[0][1] if pendientes_orden else None
+
+                if actual is None:
+                    st.success("✅ Todos los paquetes de esta ruta tienen sus datos cargados.")
+                else:
+                    parada_act = actual["parada"]
+                    st.markdown(
+                        f"**Próximo paquete:** Parada N° {parada_act['nro']} — {parada_act['dir']}"
+                    )
+                    if actual["id"]:
+                        st.caption("Copiá el ID (botón a la derecha) y buscalo en la plataforma:")
+                        st.code(actual["id"], language=None)
+                    else:
+                        st.caption(
+                            "Esta parada no trae ID en el texto de la ruta. Buscá el paquete por la dirección."
+                        )
+                    st.caption(f"Quedan {len(pendientes)} pendiente(s).")
+
+                n_pegado = st.session_state.get("n_pegado_contacto", 0)
                 texto_contactos = st.text_area(
-                    "Pegá aquí el texto del detalle del paquete (ID Envío, Nombre y apellido, Teléfono):",
+                    "Pegá acá la pantalla del paquete (podés pegar varios, uno debajo del otro):",
                     height=180,
-                    key="txt_contactos_pegados",
+                    key=f"txt_contactos_pegados_{n_pegado}",
                 )
 
-                if st.button("Guardar ID y Contacto", key="btn_guardar_contactos"):
+                col_s1, col_s2 = st.columns([2, 1])
+                with col_s1:
+                    guardar_click = st.button(
+                        "💾 Guardar y pasar al siguiente",
+                        type="primary",
+                        use_container_width=True,
+                        key="btn_guardar_contactos",
+                    )
+                with col_s2:
+                    saltar_click = st.button(
+                        "⏭️ Saltar",
+                        use_container_width=True,
+                        disabled=not (actual and actual["id"]),
+                        key="btn_saltar_contacto",
+                    )
+
+                if saltar_click and actual and actual["id"]:
+                    saltados.append(actual["id"])
+                    st.rerun()
+
+                if guardar_click:
                     registros = parsear_detalle_paquete(texto_contactos)
                     if not registros:
                         st.session_state.mensaje_contacto = (
                             "⚠️ No se detectaron datos válidos (ID Envío, Nombre y apellido o Teléfono)."
                         )
-                        st.rerun()
                     else:
-                        ids_ya_en_ruta = {
-                            (c.get("id") or "").strip()
-                            for p in paradas_obj
-                            for c in p.get("contactos", [])
-                            if (c.get("id") or "").strip()
-                        }
-
-                        nuevos_agregados = 0
-                        actualizados = 0
-                        ignorados_por_cupo = 0
-
-                        for reg in registros:
-                            reg_id = (reg.get("id") or "").strip()
-                            dir_norm_reg = normalizar_texto(reg.get("direccion", ""))
-                            parada_match = None
-
-                            if dir_norm_reg:
-                                for p in paradas_obj:
-                                    dir_norm_p = normalizar_texto(p.get("dir", ""))
-                                    if dir_norm_p and (
-                                        dir_norm_reg in dir_norm_p
-                                        or dir_norm_p in dir_norm_reg
-                                    ):
-                                        parada_match = p
-                                        break
-
-                            if parada_match is None and paradas_obj:
-                                for p in paradas_obj:
-                                    cupo_p = int(p.get("paquetes", 1) or 1)
-                                    if len(p.get("contactos", [])) < cupo_p:
-                                        parada_match = p
-                                        break
-                                if parada_match is None:
-                                    parada_match = paradas_obj[0]
-
-                            if parada_match is not None:
-                                if not reg.get("direccion"):
-                                    reg["direccion"] = parada_match.get("dir", "")
-                                contactos_p = parada_match.setdefault("contactos", [])
-                                existente = next(
-                                    (
-                                        c
-                                        for c in contactos_p
-                                        if reg_id and (c.get("id") or "").strip() == reg_id
-                                    ),
-                                    None,
-                                )
-
-                                if existente:
-                                    if reg.get("nombre"):
-                                        existente["nombre"] = reg["nombre"]
-                                    if reg.get("telefono"):
-                                        existente["telefono"] = reg["telefono"]
-                                    if reg.get("direccion"):
-                                        existente["direccion"] = reg["direccion"]
-                                    actualizados += 1
-                                else:
-                                    total_actual_con_nuevos = (
-                                        contar_ids_cargados_ruta(ruta_obj)
-                                        + nuevos_agregados
-                                    )
-                                    if total_actual_con_nuevos >= cupo_paquetes:
-                                        ignorados_por_cupo += 1
-                                        continue
-                                    contactos_p.append(reg)
-                                    if reg_id:
-                                        ids_ya_en_ruta.add(reg_id)
-                                    nuevos_agregados += 1
-
+                        nuevos, actualizados, omitidos = guardar_registros_en_ruta(
+                            ruta_obj,
+                            registros,
+                            cupo_paquetes,
+                            parada_sugerida=actual["parada"] if actual else None,
+                        )
                         guardar_base_datos(st.session_state.rutas_por_fecha)
-                        total_final = contar_ids_cargados_ruta(ruta_obj)
-                        extra_cupo = (
-                            f" ({ignorados_por_cupo} omitido(s) por alcanzar el cupo de {cupo_paquetes})"
-                            if ignorados_por_cupo > 0
+                        extra = (
+                            f" {omitidos} omitido(s) porque la ruta ya tiene sus {cupo_paquetes} paquetes."
+                            if omitidos
                             else ""
                         )
-                        st.session_state.mensaje_contacto = (
-                            f"✅ Guardado en {ruta_vincular} — Paquetes/IDs cargados: "
-                            f"**{total_final} / {cupo_paquetes}** "
-                            f"(nuevos: {nuevos_agregados}, actualizados: {actualizados}){extra_cupo}."
+                        nombres = ", ".join(
+                            r.get("nombre") or r.get("id") or "-" for r in registros
                         )
-                        st.rerun()
+                        st.session_state.mensaje_contacto = (
+                            f"✅ {ruta_vincular}: guardado {nombres} "
+                            f"(nuevos: {nuevos}, actualizados: {actualizados}).{extra} "
+                            f"Con datos: **{contar_con_datos_ruta(ruta_obj)} / {cupo_paquetes}**."
+                        )
+                        st.session_state.n_pegado_contacto = n_pegado + 1
+                    st.rerun()
+
+                if pendientes:
+                    with st.expander(f"📋 Ver los {len(pendientes)} pendientes"):
+                        for pend in pendientes:
+                            p = pend["parada"]
+                            st.write(
+                                f"Parada {p['nro']} · {p['dir']} · "
+                                f"{('ID `' + pend['id'] + '`') if pend['id'] else 'sin ID'}"
+                            )
             st.write("---")
 
         # --- FORMULARIO DE CARGA CON AUTOLIMPIEZA ---
