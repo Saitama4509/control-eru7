@@ -186,96 +186,106 @@ def procesar_texto_completo(texto_crudo):
 
 
 def parsear_contactos_pegados(texto_contactos):
-    lineas = [l.strip() for l in (texto_contactos or "").split("\n") if l.strip()]
-    registros = []
+  lineas = [l.strip() for l in (texto_contactos or "").split("\n") if l.strip()]
+  registros = []
 
+  id_actual = ""
+  nombre_actual = ""
+  telefono_actual = ""
+  direccion_actual = ""
+
+  etiquetas_corte = {
+      "id envío",
+      "id envio",
+      "estado",
+      "origen",
+      "promesa de entrega",
+      "historial de procesos del sc",
+      "datos del comprador",
+      "nombre y apellido",
+      "teléfono",
+      "telefono",
+      "dirección de entrega",
+      "direccion de entrega",
+      "datos del paquete",
+      "historial del paquete",
+      "actualizaciones de estado",
+  }
+
+  def es_id_valido(val):
+    # Solo acepta IDs numéricos limpios de 8 a 16 dígitos (evita fechas/horas como "14/dic 21:17 hs")
+    return bool(re.fullmatch(r"\d{8,16}", (val or "").strip()))
+
+  def guardar_bloque():
+    nonlocal id_actual, nombre_actual, telefono_actual, direccion_actual
+    # Solo guarda si hay un ID numérico válido o al menos nombre/teléfono real
+    if es_id_valido(id_actual) or nombre_actual or telefono_actual:
+      registros.append({
+          "id": id_actual if es_id_valido(id_actual) else "",
+          "nombre": nombre_actual,
+          "telefono": telefono_actual,
+          "direccion": direccion_actual,
+      })
     id_actual = ""
     nombre_actual = ""
     telefono_actual = ""
     direccion_actual = ""
 
-    etiquetas_corte = {
-        "id envío",
-        "id envio",
-        "estado",
-        "origen",
-        "promesa de entrega",
-        "historial de procesos del sc",
-        "datos del comprador",
-        "nombre y apellido",
-        "teléfono",
-        "telefono",
-        "dirección de entrega",
-        "direccion de entrega",
-        "datos del paquete",
-        "historial del paquete",
-        "actualizaciones de estado",
-    }
+  i = 0
+  while i < len(lineas):
+    actual = lineas[i]
+    actual_low = actual.lower()
+    siguiente = lineas[i + 1] if i + 1 < len(lineas) else ""
+    siguiente_es_etiqueta = siguiente.lower() in etiquetas_corte
 
-    def guardar_bloque():
-        nonlocal id_actual, nombre_actual, telefono_actual, direccion_actual
-        if id_actual or nombre_actual or telefono_actual:
-            registros.append({
-                "id": id_actual,
-                "nombre": nombre_actual,
-                "telefono": telefono_actual,
-                "direccion": direccion_actual,
-            })
-        id_actual = ""
-        nombre_actual = ""
-        telefono_actual = ""
-        direccion_actual = ""
-
-    i = 0
-    while i < len(lineas):
-        actual = lineas[i]
-        actual_low = actual.lower()
-        siguiente = lineas[i + 1] if i + 1 < len(lineas) else ""
-        siguiente_es_etiqueta = siguiente.lower() in etiquetas_corte
-
-        if "|" in actual:
-            partes = [p.strip() for p in actual.split("|")]
-            if len(partes) >= 2:
-                guardar_bloque()
-                registros.append({
-                    "id": partes[0] if partes[0] != "-" else "",
-                    "nombre": partes[1] if len(partes) > 1 and partes[1] != "-" else "",
-                    "telefono": partes[2] if len(partes) > 2 and partes[2] != "-" else "",
-                    "direccion": partes[3] if len(partes) > 3 and partes[3] != "-" else "",
-                })
-                i += 1
-                continue
-
-        if actual_low in ("id envío", "id envio"):
-            if id_actual or nombre_actual or telefono_actual:
-                guardar_bloque()
-            if siguiente and not siguiente_es_etiqueta and re.fullmatch(r"\d{6,18}", siguiente):
-                id_actual = siguiente
-                i += 2
-                continue
-
-        elif actual_low == "nombre y apellido":
-            if siguiente and not siguiente_es_etiqueta:
-                nombre_actual = siguiente
-                i += 2
-                continue
-
-        elif actual_low in ("teléfono", "telefono"):
-            if siguiente and not siguiente_es_etiqueta:
-                telefono_actual = siguiente
-                i += 2
-                continue
-
-        elif actual_low in ("dirección de entrega", "direccion de entrega"):
-            if siguiente and not siguiente_es_etiqueta:
-                direccion_actual = siguiente
-                i += 2
-                continue
-
+    if "|" in actual:
+      partes = [p.strip() for p in actual.split("|")]
+      if len(partes) >= 2:
+        id_cand = partes[0] if partes[0] != "-" and es_id_valido(partes[0]) else ""
+        nom_cand = partes[1] if len(partes) > 1 and partes[1] != "-" else ""
+        tel_cand = partes[2] if len(partes) > 2 and partes[2] != "-" else ""
+        dir_cand = partes[3] if len(partes) > 3 and partes[3] != "-" else ""
+        if id_cand or nom_cand or tel_cand:
+          guardar_bloque()
+          registros.append({
+              "id": id_cand,
+              "nombre": nom_cand,
+              "telefono": tel_cand,
+              "direccion": dir_cand,
+          })
         i += 1
+        continue
 
-    guardar_bloque()
-    return registros
+    if actual_low in ("id envío", "id envio"):
+      if es_id_valido(id_actual) or nombre_actual or telefono_actual:
+        guardar_bloque()
+      if siguiente and not siguiente_es_etiqueta and es_id_valido(siguiente):
+        id_actual = siguiente
+        i += 2
+        continue
+
+    elif actual_low == "nombre y apellido":
+      if siguiente and not siguiente_es_etiqueta:
+        nombre_actual = siguiente
+        i += 2
+        continue
+
+    elif actual_low in ("teléfono", "telefono"):
+      if siguiente and not siguiente_es_etiqueta:
+        telefono_actual = siguiente
+        i += 2
+        continue
+
+    elif actual_low in ("dirección de entrega", "direccion de entrega"):
+      if siguiente and not siguiente_es_etiqueta:
+        direccion_actual = siguiente
+        i += 2
+        continue
+
+    i += 1
+
+  guardar_bloque()
+  return registros
 
 
 # --- MENÚ LATERAL SEGURO ---
