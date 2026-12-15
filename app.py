@@ -607,6 +607,14 @@ if modo_app == "⚙️ Carga (Admin)":
                         )
                     st.caption(f"Quedan {len(pendientes)} pendiente(s).")
 
+                resultado_carga = st.session_state.pop("resultado_carga", None)
+                if resultado_carga:
+                    tipo_res, texto_res = resultado_carga
+                    if tipo_res == "ok":
+                        st.success(texto_res)
+                    else:
+                        st.warning(texto_res)
+
                 n_pegado = st.session_state.get("n_pegado_contacto", 0)
                 texto_contactos = st.text_area(
                     "Pegá acá la pantalla del paquete (podés pegar varios, uno debajo del otro):",
@@ -637,8 +645,17 @@ if modo_app == "⚙️ Carga (Admin)":
                 if guardar_click:
                     registros = parsear_detalle_paquete(texto_contactos)
                     if not registros:
-                        st.session_state.mensaje_contacto = (
-                            "⚠️ No se detectaron datos válidos (ID Envío, Nombre y apellido o Teléfono)."
+                        st.session_state.resultado_carga = (
+                            "error",
+                            "⚠️ No se guardó nada: el texto no trae ID Envío, nombre ni teléfono.",
+                        )
+                    elif not any(contacto_tiene_datos(r) for r in registros):
+                        ids_txt = ", ".join(r.get("id") or "-" for r in registros)
+                        st.session_state.resultado_carga = (
+                            "error",
+                            f"⚠️ No se guardó: el texto del paquete {ids_txt} trae los campos "
+                            "'Nombre y apellido' y 'Teléfono' vacíos. Revisá que se vean en la "
+                            "pantalla antes de copiar.",
                         )
                     else:
                         nuevos, actualizados, omitidos = guardar_registros_en_ruta(
@@ -656,11 +673,11 @@ if modo_app == "⚙️ Carga (Admin)":
                         nombres = ", ".join(
                             r.get("nombre") or r.get("id") or "-" for r in registros
                         )
-                        st.session_state.mensaje_contacto = (
-                            f"✅ {ruta_vincular}: guardado {nombres} "
+                        st.session_state.resultado_carga = ("ok", (
+                            f"✅ Cargado con éxito en {ruta_vincular}: {nombres} "
                             f"(nuevos: {nuevos}, actualizados: {actualizados}).{extra} "
                             f"Con datos: **{contar_con_datos_ruta(ruta_obj)} / {cupo_paquetes}**."
-                        )
+                        ))
                         st.session_state.n_pegado_contacto = n_pegado + 1
                     st.rerun()
 
