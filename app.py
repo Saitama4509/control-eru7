@@ -29,10 +29,7 @@ ESTADOS_POCKET = {
     "SOLUCION DE PROBLEMAS": "SOLUCIÓN DE PROBLEMAS",
     "INTENTO DE ROBO": "EN REGULACIÓN DE SINIESTROS POR ROBO",
 }
-OPCIONES_ESTADO = ["Sin estado"] + list(ESTADOS_POCKET.keys())
-OPCIONES_RESOLUCION = ["-"] + sorted(
-    {r for r in ESTADOS_POCKET.values() if r}
-)
+OPCIONES_ESTADO = ["Sin estado", "ENTREGADO"] + list(ESTADOS_POCKET.keys())
 
 
 def cargar_base_datos():
@@ -1006,37 +1003,15 @@ else:
                     estado_actual = c.get("estado") or "Sin estado"
                     if estado_actual not in OPCIONES_ESTADO:
                         estado_actual = "Sin estado"
-                    col_e1, col_e2 = st.columns(2)
-                    with col_e1:
-                        nuevo_estado = st.selectbox(
-                            "Estado",
-                            OPCIONES_ESTADO,
-                            index=OPCIONES_ESTADO.index(estado_actual),
-                            key=f"estado_{clave_c}",
-                        )
-                    resol_sugerida = ESTADOS_POCKET.get(nuevo_estado, "") or "-"
-                    if nuevo_estado != estado_actual:
-                        resol_actual = resol_sugerida
-                    else:
-                        resol_actual = c.get("resolucion") or "-"
-                    if resol_actual not in OPCIONES_RESOLUCION:
-                        resol_actual = "-"
-                    with col_e2:
-                        nueva_resol = st.selectbox(
-                            "Resolución / Destino",
-                            OPCIONES_RESOLUCION,
-                            index=OPCIONES_RESOLUCION.index(resol_actual),
-                            key=f"resol_{clave_c}_{nuevo_estado}",
-                            disabled=(nuevo_estado == "Sin estado"),
-                        )
+                    nuevo_estado = st.selectbox(
+                        "Estado",
+                        OPCIONES_ESTADO,
+                        index=OPCIONES_ESTADO.index(estado_actual),
+                        key=f"estado_{clave_c}",
+                    )
                     estado_guardar = "" if nuevo_estado == "Sin estado" else nuevo_estado
-                    resol_guardar = "" if (nueva_resol == "-" or not estado_guardar) else nueva_resol
-                    if (
-                        estado_guardar != (c.get("estado") or "")
-                        or resol_guardar != (c.get("resolucion") or "")
-                    ):
+                    if estado_guardar != (c.get("estado") or ""):
                         c["estado"] = estado_guardar
-                        c["resolucion"] = resol_guardar
                         c["estado_fecha"] = datetime.datetime.now().strftime("%d/%m %H:%M")
                         guardar_base_datos(st.session_state.rutas_por_fecha)
                         st.toast(f"Estado guardado: {c.get('id') or c.get('nombre') or '-'}")
